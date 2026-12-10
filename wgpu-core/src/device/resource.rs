@@ -1090,7 +1090,10 @@ impl Device {
 
         // If a target submission index was specified, wait for it, and set
         // `wait_succeeded` to `Some(bool)` indicating success or timeout. If
-        // no target was specified, set `wait_succeeded` to `None`.
+        // no target was specified, set `wait_succeeded` to `None`. A backend
+        // error of the wait loses the device, as one of the fence's read does
+        // below.
+        let mut wait_error = None;
         let wait_succeeded = if let Some(target_submission_index) = wait_submission_index {
             log::trace!("Device::maintain: waiting for submission index {target_submission_index}");
 
@@ -1108,9 +1111,10 @@ impl Device {
 
             match wait_result {
                 Ok(succeeded) => Some(succeeded),
+                // A lost device runs no more work: the wait ended.
                 Err(e) => {
-                    let hal_error: WaitIdleError = self.handle_hal_error(e).into();
-                    return (user_closures, Err(hal_error));
+                    wait_error = Some(e);
+                    Some(true)
                 }
             }
         } else {
@@ -1119,12 +1123,19 @@ impl Device {
 
         // Get the currently finished submission index. This may be higher than the requested
         // wait, or it may be less than the requested wait if the wait failed.
-        let fence_value_result = unsafe { self.raw().get_fence_value(self.fence.as_ref()) };
+        let fence_value_result = match wait_error {
+            Some(e) => Err(e),
+            None => unsafe { self.raw().get_fence_value(self.fence.as_ref()) },
+        };
         let current_finished_submission = match fence_value_result {
             Ok(fence_value) => fence_value,
             Err(e) => {
-                let hal_error: WaitIdleError = self.handle_hal_error(e).into();
-                return (user_closures, Err(hal_error));
+                // The backend lost the device, which runs no more work: each submission it took
+                // has ended. The queue completes them below, which fires their callbacks, as the
+                // steps to lose the device ask, and the poll reports no error: the device lost
+                // callback already told the loss, and a lost device fails no call.
+                self.handle_hal_error(e);
+                self.last_successful_submission_index.load(Ordering::Acquire)
             }
         };
 

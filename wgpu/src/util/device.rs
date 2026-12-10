@@ -67,12 +67,15 @@ impl DeviceExt for crate::Device {
 
             let buffer = self.create_buffer(&wgt_descriptor);
 
-            buffer
-                .get_mapped_range_mut(..)
-                .expect("Failed to get mapped range for buffer created with mapped_at_creation")
-                .slice(..unpadded_size as usize)
-                .copy_from_slice(descriptor.contents);
-            buffer.unmap();
+            // A buffer that the device could not make, as a lost device makes none, has no
+            // mapping: `create_buffer` reported its error, and it stays invalid.
+            if let Ok(mut mapping) = buffer.get_mapped_range_mut(..) {
+                mapping
+                    .slice(..unpadded_size as usize)
+                    .copy_from_slice(descriptor.contents);
+                drop(mapping);
+                buffer.unmap();
+            }
 
             buffer
         }
