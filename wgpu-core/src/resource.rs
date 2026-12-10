@@ -931,7 +931,12 @@ impl Buffer {
             }
             _ => panic!("No pending mapping."),
         };
-        let status = if pending_mapping.range.start != pending_mapping.range.end {
+        let status = if !self.device.is_valid() {
+            // The device was lost or destroyed while the map waited, and a lost device may not
+            // have run the work the map waited for: the map fails, as the steps to lose the device
+            // ask.
+            Err(BufferAccessError::Device(DeviceError::Lost))
+        } else if pending_mapping.range.start != pending_mapping.range.end {
             let host = pending_mapping.op.host;
             let size = pending_mapping.range.end - pending_mapping.range.start;
             match crate::device::map_buffer(
